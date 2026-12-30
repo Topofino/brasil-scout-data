@@ -1,0 +1,39 @@
+name: Collect
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: collect
+  cancel-in-progress: false
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Move the files to the top (first run only)
+        run: |
+          if [ -d brasil-scout-data ]; then
+            git mv -f brasil-scout-data/* .
+            git rm -q --ignore-unmatch brasil-scout-data.zip
+          fi
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Check data safeguards
+        run: python -m unittest -q
+      - name: Collect new games and photos
+        run: python collect.py
+      - name: Save what changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          mkdir -p data photos
+          git add data photos
+          git diff --cached --quiet && echo "Nothing new" && exit 0
+          git commit -m "New games and photos"
+          git pull --rebase
+          git push
