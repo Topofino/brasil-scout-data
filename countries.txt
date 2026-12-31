@@ -1,3 +1,17 @@
 jp Japan JPN
 kr South_Korea KOR
 ar Argentina ARG
+ma Morocco MAR
+sn Senegal SEN
+ng Nigeria NGA
+us USA USA
+gh Ghana GHA
+ml Mali MLI
+au Australia AUS
+cm Cameroon CMR
+dz Algeria ALG
+ci Ivory_Coast CIV
+uy Uruguay URU
+co Colombia COL
+jm Jamaica JAM
+ca Canada CAN
