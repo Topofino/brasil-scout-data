@@ -1,0 +1,46 @@
+# Once a week: today's Transfermarkt prices and contract dates, from the free transfermarkt-datasets (CC0).
+# https://github.com/dcaribou/transfermarkt-datasets
+# Saves prices.json: {"players": {Transfermarkt number: [euros, date of the price, contract until]}}. No birth dates.
+name: Weekly prices
+on:
+  schedule:
+    - cron: "20 6 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: save
+jobs:
+  prices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the prices
+        run: |
+          python3 - <<'PY'
+          import csv, datetime as dt, gzip, io, json, os, sys, urllib.request
+          base = os.environ.get("PRICES_FROM", "https://pub-e682421888d945d684bcae8890b0ec20.r2.dev/data/")
+          ours = {"Brazil", "Japan", "Korea, South", "Argentina", "Morocco", "Senegal", "Nigeria", "United States", "Ghana", "Mali", "Australia", "Cameroon", "Algeria", "Cote d'Ivoire", "Uruguay", "Colombia", "Jamaica", "Canada"}
+          def table(name):
+              ask = urllib.request.Request(base + name, headers={"User-Agent": "brasil-scout-data (github.com/Topofino/brasil-scout-data)"})
+              with urllib.request.urlopen(ask, timeout=300) as reply:
+                  yield from csv.DictReader(io.TextIOWrapper(gzip.GzipFile(fileobj=io.BytesIO(reply.read())), encoding="utf8"))
+          people = {p["player_id"]: (p.get("contract_expiration_date") or "")[:10] for p in table("players.csv.gz") if p["country_of_citizenship"] in ours and p["last_season"] >= str(dt.date.today().year - 2)}
+          newest = {}
+          for v in table("player_valuations.csv.gz"):
+              day = (v.get("date") or v.get("datetime") or "")[:10]
+              if v["player_id"] in people and v["market_value_in_eur"] and day > newest.get(v["player_id"], ("",))[0]:
+                  newest[v["player_id"]] = (day, int(float(v["market_value_in_eur"])))
+          if len(newest) < 1000:
+              sys.exit(f"Only {len(newest)} prices came through, so nothing was saved.")
+          last = max(day for day, _ in newest.values())
+          with open("prices.json", "w", encoding="utf8") as out:
+              json.dump({"newest": last, "players": {i: [euros, day, people[i]] for i, (day, euros) in sorted(newest.items())}}, out, separators=(",", ":"))
+          print(f"{len(newest)} prices, the newest from {last}")
+          PY
+      - name: Save
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add prices.json
+          git diff --cached --quiet || (git commit -m "Weekly prices" && git pull --rebase && git push)
