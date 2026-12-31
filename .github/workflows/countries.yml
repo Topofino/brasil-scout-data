@@ -1,0 +1,89 @@
+# Finds every player of every country on ESPN's squad lists (nations.json), then collects the games of each country in countries.txt.
+# To add a country, add a line to countries.txt: its code, its name on ESPN with _ for spaces, and UEFA's three letters.
+# Brazil isn't in there because collect.yml already does it.
+name: Countries
+on:
+  schedule:
+    - cron: "41 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: collect
+  cancel-in-progress: false
+jobs:
+  countries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Players and games
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          save() { git add countries.txt; for f in nations.json */data; do if [ -e "$f" ]; then git add "$f"; fi; done; git diff --cached --quiet || { git commit -qm "$1"; git pull -q --rebase; git push -q; }; }
+          [ -f countries.txt ] || printf 'jp Japan JPN\nkr South_Korea KOR\nar Argentina ARG\n' > countries.txt
+          cat > /tmp/common.py <<'PY'
+          import datetime as dt, gzip, hashlib, json, sys
+          from concurrent.futures import ThreadPoolExecutor
+          from pathlib import Path
+          import collect as c, espn_tracker as api
+          from europe import CUPS
+          CACHE, real = Path("/tmp/espn"), api.get
+          CACHE.mkdir(exist_ok=True)
+          def get(url, tries=3):  # each page is read once per run, however many countries there are
+              kept = CACHE / hashlib.sha1(url.encode()).hexdigest()
+              if kept.exists():
+                  return json.loads(gzip.decompress(kept.read_bytes()))
+              found = real(url, tries)
+              if found is not None:
+                  kept.write_bytes(gzip.compress(json.dumps(found).encode(), 1))
+              return found
+          api.get = get
+          PY
+          cat /tmp/common.py - > find.py <<'PY'
+          out = Path("nations.json")
+          old = json.loads(out.read_text(encoding="utf8")) if out.exists() else {}
+          if c.hours(old.get("updated")) > 150:
+              api.COMPS.update(c.EXTRA)
+              leagues = [s for s in api.COMPS if s not in CUPS and "uefa" not in s] + "sui.1 pol.1 cze.1 svk.1 ukr.1 cyp.1 rou.1 isr.1 srb.1 cro.1 hun.1 bul.1 fin.1 irl.1 ger.3 por.2 bel.2".split()
+              def teams(s):
+                  d = api.get(f"{api.ESPN}/{s}/teams?limit=60") or {}
+                  return [(s, t["team"]["id"], t["team"]["displayName"]) for t in ((d.get("sports") or [{}])[0].get("leagues") or [{}])[0].get("teams", [])]
+              def roster(t):
+                  return t, (api.get(f"{api.ESPN}/{t[0]}/teams/{t[1]}/roster") or {}).get("athletes", [])
+              with ThreadPoolExecutor(8) as pool:
+                  clubs = [t for found in pool.map(teams, leagues) for t in found]
+                  rosters = list(pool.map(roster, clubs))
+              nations, today = {}, dt.date.today().isoformat()
+              for (s, _, club), men in rosters:
+                  for a in men:
+                      if isinstance(a, dict) and a.get("id"):
+                          who = api._person(a)
+                          nations.setdefault(who["cit"] or "?", {})[a["id"]] = [a.get("displayName"), api.age_on(who["dob"], today), who["pos"], club, api.COMPS.get(s, s)]
+              total = sum(map(len, nations.values()))
+              print(len(clubs), "clubs,", total, "players")
+              if total > 5000:
+                  out.write_text(json.dumps({"updated": c.NOW.isoformat(timespec="seconds"), "clubs": len(clubs), "players": nations}, ensure_ascii=False, separators=(",", ":")), encoding="utf8")
+          PY
+          python find.py
+          save "Every player, by country"
+          cat /tmp/common.py - > /tmp/games.py <<'PY'
+          if not (c.DATA / "photos.json").exists():
+              c.write(c.DATA / "photos.json", {"checked": None, "photos": {}})
+          if not (c.DATA / "summary.json").exists():
+              c.LOOK_BACK = 10  # the first run catches up on the days since the site's own season data
+          c.main()
+          PY
+          while read -r code name uefa; do
+            [ -n "$uefa" ] || continue
+            echo "== $code"
+            mkdir -p "$code/data"
+            for f in collect espn_tracker europe; do sed "s/[\"']Brazil[\"']/\"${name//_/ }\"/g; s/\"BRA\"/\"$uefa\"/g" $f.py > "$code/$f.py"; done
+            cp /tmp/games.py "$code/games.py"
+            python "$code/games.py" "$code" || echo "::warning::$code stopped early"
+            save "Games of ${name//_/ }"
+          done < countries.txt
