@@ -367,7 +367,8 @@ def new_games(every, country=""):
 
 def with_prices(docs, book):
     prices = new_prices(book) if book.get("repo") else {}
-    return {**docs, "prices": {"prices": prices}} if prices else docs
+    xg = new_xg(book) if book.get("repo") else {}
+    return {**docs, **({"prices": {"prices": prices}} if prices else {}), **({"xg": {"xg": xg}} if xg else {})}
 
 
 def add_skipped(docs, rows, through):
@@ -395,6 +396,39 @@ def new_prices(book):
     return {i: sold[p[4]][:2] for i, p in book["players"].items() if len(p) > 4 and p[4] in sold and sold[p[4]][1] > book["full_through"]}
 
 
+def new_xg(book):
+    """{player: [goals, xG, assists, xA, shots, minutes]} in the big five leagues, from the collector's xg.json. {} until it has run.
+    Understat has its own numbers and sometimes shorter names, so a player needs the same name, or part of it at the same club."""
+    try:
+        rows = json.loads(download("xg.json", feed(book["repo"])) or "{}").get("players", [])
+    except (OSError, ValueError):
+        return {}
+    simple = lambda name: re.sub(r"[^a-z ]", "", unicodedata.normalize("NFD", name.replace("-", " ")).encode("ascii", "ignore").decode().lower()).strip()
+    def at(club, titles):
+        a = bare(club)
+        return any(a == b or len(min(a, b, key=len)) > 3 and (a in b or b in a) for b in map(bare, titles.split(",")))
+    by, out, used = defaultdict(list), {}, set()
+    for n, r in enumerate(rows):
+        by[simple(r[0])].append((n, r))
+    people = {i: (simple(p[0]), p[3]) for i, p in book["players"].items()}
+    namesakes = Counter(name for name, _ in people.values())
+    # The sure ones first: same name and club, then part of the name at the same club. Somebody who moved only counts if nobody shares his full name.
+    for step in ("same", "part", "moved"):
+        for i, (name, club) in people.items():
+            if i in out:
+                continue
+            words = set(name.split())
+            rows_here = enumerate(rows) if step == "part" else by.get(name, [])
+            found = [(n, r) for n, r in rows_here if n not in used and (step == "moved" or at(club, r[1])) and (step != "part" or words & set(simple(r[0]).split()))]
+            if step == "moved" and (len(words) < 2 or namesakes[name] > 1 or len(by.get(name, [])) > 1):
+                continue
+            if len(found) == 1:
+                used.add(found[0][0])
+                r = found[0][1]
+                out[i] = [r[5], r[6], r[7], r[8], r[9], r[4]]
+    return out
+
+
 def without_checked(doc):
     """The time it was checked isn't news."""
     return {k: without_checked(v) if isinstance(v, dict) else v for k, v in doc.items() if k != "checked"}
@@ -410,7 +444,7 @@ def write_new(saved_file=None):
         docs, _, through = new_games(every, code)
         for name, doc in docs.items():
             # The page has the season's schedule and every day up to `through` already, and works out the next games itself.
-            if name in ("scoreboard", "prices") or name[:2] == "20" and name > through:
+            if name in ("scoreboard", "prices", "xg") or name[:2] == "20" and name > through:
                 together[f"all-{name}"][code] = doc
     shared = {}
     for name, parts in together.items():
@@ -485,9 +519,21 @@ def write_players():
         old = people.get(str(p["player_id"]), ["", "", "", ""])
         # A one-letter position means he came off the bench, so his role there is the one ESPN lists him under.
         people[str(p["player_id"])] = [p["player"], age_token(p) or old[1], p["cat"] if p["position"] in ("G", "D", "M", "F") else old[2] or p["cat"], old[3] or p["team"]]
+    last = rows[-1]["date"]
+    season = HERE / "countries/br/snapshot.json"
+    if season.exists():  # the season data is newer than data/, and has everyone's Transfermarkt number for the weekly prices
+        snap, no = json.loads(season.read_text(encoding="utf8")), json.loads((HERE / "countries/br/country.json").read_text(encoding="utf8")).get("not", {})
+        last = max(d["date"] for d in snap["days"])
+        for b in snap["squads"]["brazilians"]:
+            if str(b["id"]).isdigit():
+                people[str(b["id"])] = [b["name"], age_token(b), b.get("pos") or "", b["team"]]
+        for p in [p for d in snap["days"] for p in d["perfs"]]:
+            people.setdefault(str(p["player_id"]), [p["player"], age_token(p), p["cat"], p["team"]])
+        number = lambda i: snap["links"].get(i, "").rsplit("/", 1)[-1]
+        people = {i: [*p, number(i)] if number(i) else p for i, p in people.items() if i not in no}
     old_book = HERE / "players.json"
     repo = json.loads(old_book.read_text(encoding="utf8")).get("repo") if old_book.exists() else None
-    book = dict(full_through=rows[-1]["date"], players=people, **({"repo": repo} if repo else {}))
+    book = dict(full_through=last, players=people, **({"repo": repo} if repo else {}))
     (HERE / "players.json").write_text(json.dumps(book, ensure_ascii=False, separators=(",", ":")), encoding="utf8")
     print(f"{len(people)} players, full ratings through {book['full_through']}")
 
