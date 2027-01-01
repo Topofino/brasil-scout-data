@@ -1,0 +1,50 @@
+# Once a day: expected goals (xG) for the big five leagues, from understat.com. Five small requests, a few seconds apart.
+# Saves xg.json: {"updated", "players": [[name, club, league, games, minutes, goals, xG, assists, xA, shots]]}
+name: Expected goals
+on:
+  schedule:
+    - cron: "25 7 * * *"
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/xg.yml"]
+permissions:
+  contents: write
+concurrency: save
+jobs:
+  xg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the five leagues
+        run: |
+          python3 - <<'PY'
+          import datetime as dt, gzip, json, os, sys, time, urllib.request
+          base = os.environ.get("XG_FROM", "https://understat.com/getLeagueData/")
+          today = dt.date.today()
+          season = today.year if today.month >= 7 else today.year - 1
+          leagues = {"EPL": "Premier League", "La_liga": "La Liga", "Bundesliga": "Bundesliga", "Serie_A": "Serie A", "Ligue_1": "Ligue 1"}
+          players, failed = [], []
+          for code, league in leagues.items():
+              ask = urllib.request.Request(f"{base}{code}/{season}", headers={"User-Agent": "brasil-scout-data (github.com/Topofino/brasil-scout-data)", "X-Requested-With": "XMLHttpRequest", "Accept-Encoding": "gzip"})
+              try:
+                  with urllib.request.urlopen(ask, timeout=60) as reply:
+                      raw = reply.read()
+                  found = json.loads(gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw)["players"]
+                  for p in found.values() if isinstance(found, dict) else found:
+                      players.append([p["player_name"], p["team_title"], league, int(p["games"]), int(p["time"]), int(p["goals"]), round(float(p["xG"]), 2), int(p["assists"]), round(float(p["xA"]), 2), int(p["shots"])])
+              except (OSError, ValueError, KeyError) as e:
+                  failed.append(f"{league}: {e!r}")
+              time.sleep(float(os.environ.get("PAUSE", "4")))
+          print(len(players), "players;", failed or "no problems")
+          if failed or len(players) < 1500:
+              sys.exit("Something is missing, so the old file stays.")
+          with open("xg.json", "w", encoding="utf8") as out:
+              json.dump({"updated": today.isoformat(), "players": players}, out, ensure_ascii=False, separators=(",", ":"))
+          PY
+      - name: Save
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add xg.json
+          git diff --cached --quiet || (git commit -m "Expected goals" && git pull --rebase && git push)
