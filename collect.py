@@ -43,6 +43,12 @@ def hours(stamp):
     return (NOW - dt.datetime.fromisoformat(stamp)).total_seconds() / 3600 if stamp else 9999
 
 
+def known():
+    """Everyone on the page's own list for this country, because ESPN doesn't know every nationality. Brazil runs in the main folder."""
+    mine = read(HERE / "update/players.json", {}) or read(HERE.parent / "update/players-all.json", {}).get(HERE.name, {})
+    return set(mine.get("players", {}))
+
+
 # ---------------------------------------------------------------- games --
 
 def boards():
@@ -213,6 +219,7 @@ def photos():
 
 
 def main():
+    api.MINE.update(known())
     games = boards()
     print(f"{len(games)} games on the calendar")
     results(games)

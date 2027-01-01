@@ -24,6 +24,7 @@ import json
 import os
 import re
 import sys
+import urllib.parse
 import urllib.request
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -67,6 +68,7 @@ def download(path, base=None):
         raise
 
 
+@functools.lru_cache(maxsize=None)  # and reading them once is enough too. Nobody changes the rows
 def table(text):
     return list(csv.DictReader(io.StringIO(text or "", newline="")))
 
@@ -188,8 +190,14 @@ def bare(club):
     return "".join(w for w in re.findall(r"[a-z0-9]+", plain) if w not in ("fc", "ac", "afc", "cf", "sc", "cd", "fk", "club"))
 
 
+_names = {}
+
+
 def club_names(found):
     """{(competition, the source's spelling): the name ESPN uses}. The source sometimes spells one club two ways in the same league."""
+    key = tuple(map(hash, found))
+    if key in _names:
+        return _names[key]
     names, spelled = {}, defaultdict(set)
     for competition, players, results, fixtures in found:
         for r in table(players):
@@ -204,6 +212,7 @@ def club_names(found):
                 close = difflib.get_close_matches(bare(club), here, 1, .84)
                 longer = [name for name in here if len(bare(club)) > 4 and name.startswith(bare(club)) or len(bare(club)) > 6 and name.endswith(bare(club)) or len(bare(club)) > 6 and bare(club) in name]
                 names[competition, club] = here[close[0]] if close else here[longer[0]] if len(longer) == 1 else everyone.get(bare(club), club)
+    _names[key] = names
     return names
 
 
@@ -333,7 +342,12 @@ def other_countries():
     shared = HERE / "players-all.json"
     if shared.exists():
         return json.loads(shared.read_text(encoding="utf8"))
-    return {p.parent.name: json.loads(p.read_text(encoding="utf8")) for p in HERE.glob("countries/*/players.json") if p.parent.name != "br"}
+    found = {}
+    for path in HERE.glob("countries/*/players.json"):
+        if path.parent.name != "br":
+            book, no = json.loads(path.read_text(encoding="utf8")), json.loads((path.parent / "country.json").read_text(encoding="utf8")).get("not", {})
+            found[path.parent.name] = {**book, "players": {i: p for i, p in book["players"].items() if i not in no}}
+    return found
 
 
 def new_games(every, country=""):
@@ -396,37 +410,99 @@ def new_prices(book):
     return {i: sold[p[4]][:2] for i, p in book["players"].items() if len(p) > 4 and p[4] in sold and sold[p[4]][1] > book["full_through"]}
 
 
-def new_xg(book):
-    """{player: [goals, xG, assists, xA, shots, minutes]} in the big five leagues, from the collector's xg.json. {} until it has run.
-    Understat has its own numbers and sometimes shorter names, so a player needs the same name, or part of it at the same club."""
+CORE = "https://raw.githubusercontent.com/olbauday/FPL-Core-Insights/main/data/2026-2027/"
+SHORT = {"Man City": "Manchester City", "Man Utd": "Manchester United", "Nott'm Forest": "Nottingham Forest", "Spurs": "Tottenham Hotspur", "Wolves": "Wolverhampton Wanderers"}
+
+
+def core_rows(read):
+    """Every Premier League player's season from FPL-Core-Insights (free to use with a link): chances, and where each shot was taken.
+    read(path) gives a file's text. Rows look like the collector's xg.json, plus the shots [x, y, xG in hundredths, goal] and a short name."""
+    table = lambda path: list(csv.DictReader(io.StringIO((read(path) or "").lstrip("\ufeff"))))
+    number = lambda v: float(v or 0)
+    names, teams = {}, {}
+    total, shots, seen = defaultdict(lambda: [0, 0, 0, 0.0, 0, 0.0, 0]), defaultdict(list), set()
+    for week in range(1, 39):
+        place = f"By Tournament/Premier League/GW{week}/"
+        played = [r for r in table(place + "playermatchstats.csv") if number(r["minutes_played"]) > 0]
+        if not played:
+            continue
+        teams = {t["code"]: SHORT.get(t["name"], t["name"]) for t in table(place + "teams.csv")} or teams
+        names.update({r["player_id"]: r for r in table(place + "players.csv")})
+        for r in played:
+            if (r["player_id"], r["match_id"]) in seen:
+                continue
+            seen.add((r["player_id"], r["match_id"]))
+            t = total[r["player_id"]]
+            for k, v in enumerate((1, number(r["minutes_played"]), number(r["goals"]), number(r["xg"]), number(r["assists"]), number(r["xa"]), number(r["total_shots"]))):
+                t[k] += v
+        for r in table(place + "shots.csv"):
+            if r["player_id"] and r["outcome"] != "own-goal" and r["start_x"] and r["start_y"]:
+                shots[str(int(float(r["player_id"])))].append([round(number(r["start_x"]), 1), round(number(r["start_y"]), 1), round(number(r["xg"]) * 100), int(r["outcome"] == "goal")])
+    out = []
+    for i, (games, minutes, goals, xg, assists, xa, count) in total.items():
+        if n := names.get(i):
+            full = f"{n['first_name']} {n['second_name']}".strip()
+            where = shots.get(i, [])  # some shots have no name on them, so a map with many missing isn't shown at all
+            out.append([full, teams.get(n["team_code"], ""), "Premier League", games, round(minutes), round(goals), round(xg, 2), round(assists), round(xa, 2), round(count), where if abs(len(where) - count) <= max(1, count * .12) else [], n["web_name"]])
+    return out
+
+
+def refresh_core(folder):
+    """Once a day, on GitHub: site/core.json. If the source is away, yesterday's stays."""
+    path, now = Path(folder) / "core.json", dt.datetime.now(dt.timezone.utc)
     try:
-        rows = json.loads(download("xg.json", feed(book["repo"])) or "{}").get("players", [])
-    except (OSError, ValueError):
-        return {}
+        old = json.loads(path.read_text(encoding="utf8"))["updated"]
+        if now - dt.datetime.fromisoformat(old) < dt.timedelta(hours=20):
+            return
+    except (OSError, ValueError, KeyError):
+        pass
+    rows = core_rows(lambda name: download(urllib.parse.quote(name), CORE))
+    if len(rows) > 300:
+        path.write_text(json.dumps(dict(updated=now.isoformat(timespec="seconds"), players=rows), ensure_ascii=False, separators=(",", ":")), encoding="utf8")
+    print(f"{len(rows)} Premier League players with chances")
+
+
+def match_xg(rows, people):
+    """{player: [goals, xG, assists, xA, shots, minutes, league, where the shots were]}. people: {player: (name, club)}.
+    Other sites use longer or shorter names. The sure ones go first: same name and club, then the most words in common at the same
+    club. Somebody who moved only counts if nobody shares his full name."""
     simple = lambda name: re.sub(r"[^a-z ]", "", unicodedata.normalize("NFD", name.replace("-", " ")).encode("ascii", "ignore").decode().lower()).strip()
     def at(club, titles):
         a = bare(club)
         return any(a == b or len(min(a, b, key=len)) > 3 and (a in b or b in a) for b in map(bare, titles.split(",")))
-    by, out, used = defaultdict(list), {}, set()
-    for n, r in enumerate(rows):
-        by[simple(r[0])].append((n, r))
-    people = {i: (simple(p[0]), p[3]) for i, p in book["players"].items()}
-    namesakes = Counter(name for name, _ in people.values())
-    # The sure ones first: same name and club, then part of the name at the same club. Somebody who moved only counts if nobody shares his full name.
+    known = [({simple(r[0]), simple(r[11])} if len(r) > 11 else {simple(r[0])}, r) for r in rows]
+    people = {i: (simple(name), club) for i, (name, club) in people.items()}
+    namesakes, out, used = Counter(name for name, _ in people.values()), {}, set()
     for step in ("same", "part", "moved"):
         for i, (name, club) in people.items():
-            if i in out:
+            if i in out or not name:
                 continue
-            words = set(name.split())
-            rows_here = enumerate(rows) if step == "part" else by.get(name, [])
-            found = [(n, r) for n, r in rows_here if n not in used and (step == "moved" or at(club, r[1])) and (step != "part" or words & set(simple(r[0]).split()))]
-            if step == "moved" and (len(words) < 2 or namesakes[name] > 1 or len(by.get(name, [])) > 1):
-                continue
+            words = {w for w in name.split() if len(w) > 2} or {name}
+            free = [(n, names, r) for n, (names, r) in enumerate(known) if n not in used]
+            if step == "part":
+                score = [(len(words & set(" ".join(names).split())), n, r) for n, names, r in free if at(club, r[1])]
+                best = max((k for k, _, _ in score), default=0)
+                found = [(n, r) for k, n, r in score if best and k == best]
+            else:
+                found = [(n, r) for n, names, r in free if name in names and (step == "moved" or at(club, r[1]))]
+                if step == "moved" and (len(name.split()) < 2 or namesakes[name] > 1):
+                    continue
             if len(found) == 1:
-                used.add(found[0][0])
-                r = found[0][1]
-                out[i] = [r[5], r[6], r[7], r[8], r[9], r[4]]
+                n, r = found[0]
+                used.add(n)
+                out[i] = [r[5], r[6], r[7], r[8], r[9], r[4], r[2], *r[10:11]]
     return out
+
+
+def new_xg(book):
+    """Chances for one country's players: the Premier League from site/core.json, the other big leagues from xg.json while Understat is up."""
+    rows = []
+    for name in ("site/core.json", "xg.json"):
+        try:
+            rows += [r for r in json.loads(download(name, feed(book["repo"])) or "{}").get("players", []) if r[2] not in {x[2] for x in rows}]
+        except (OSError, ValueError):
+            continue
+    return match_xg(rows, {i: (p[0], p[3]) for i, p in book["players"].items()})
 
 
 def without_checked(doc):
@@ -448,11 +524,16 @@ def write_new(saved_file=None):
                 together[f"all-{name}"][code] = doc
     shared = {}
     for name, parts in together.items():
-        parts = {**every.get(name, (None, {}))[1].get("parts", {}), **parts}
-        codes, big = sorted(parts), len(json.dumps(parts, ensure_ascii=False).encode()) > 230_000  # the database takes 256 KB a document
-        shared[name] = dict(parts={c: parts[c] for c in codes[:len(codes) // 2 if big else None]})
-        if big:
-            shared[name + "-2"] = dict(parts={c: parts[c] for c in codes[len(codes) // 2:]})
+        before = [doc for n, (_, doc) in every.items() if re.fullmatch(re.escape(name) + r"(-\d)?", n)]
+        parts = {**{code: part for doc in before for code, part in doc.get("parts", {}).items()}, **parts}
+        pieces, size = [{}], 0  # the database takes 256 KB a document, and with over a hundred countries a Saturday needs a few
+        for code in sorted(parts):
+            weight = len(json.dumps(parts[code], ensure_ascii=False).encode())
+            if pieces[-1] and size + weight > 200_000:
+                pieces, size = [*pieces, {}], 0
+            pieces[-1][code], size = parts[code], size + weight
+        for n, piece in enumerate(pieces, 1):
+            shared[name if n == 1 else f"{name}-{n}"] = dict(parts=piece)
     writes += write_changed(shared, every)
     print("files for db_write_files: " + json.dumps(writes) if writes else "Nothing new to save.")
 
@@ -460,9 +541,10 @@ def write_new(saved_file=None):
 def ready(folder):
     """For the collector on GitHub: everything since the page's season data, ready for the page to pick up. index.json has a mark for
     each document, and the small ones inside it, so the page only reads what has changed."""
-    write_new()
     out = Path(folder)
     out.mkdir(exist_ok=True)
+    refresh_core(out)
+    write_new()
     index = dict(updated=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), small={}, files={})
     for path in sorted((HERE / "new").glob("*.json")):
         doc = json.loads(path.read_text(encoding="utf8"))
@@ -473,7 +555,7 @@ def ready(folder):
             index["files"][path.stem] = mark
             (out / path.name).write_text(path.read_text(encoding="utf8"), encoding="utf8")
     for old in out.glob("*.json"):
-        if old.stem != "index" and old.stem not in index["files"]:
+        if old.stem not in ("index", "core") and old.stem not in index["files"]:
             old.unlink()
     marks = lambda i: (i["files"], {name: small[0] for name, small in i["small"].items()})
     page = out / "index.json"

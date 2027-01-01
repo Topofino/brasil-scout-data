@@ -111,6 +111,7 @@ def norm(s):
 # ------------------------------------------------------------- people --
 
 PEOPLE = {}          # ESPN athlete id -> {"cit", "pos", "dob"}
+MINE = set()         # athlete ids that are ours even when ESPN has no nationality for them, or a different one
 _rosters_done = set()
 _lock = threading.Lock()
 
@@ -499,7 +500,7 @@ def process_event(slug, ev, day):
             person = PEOPLE.get(aid, {"cit": "", "pos": "", "dob": None})
             key = (me.get("homeAway"), str(p.get("jersey")))
             up0 = uefa_jersey.get(key) or {}
-            is_br = person["cit"] == "Brazil" or key in uefa_br
+            is_br = person["cit"] == "Brazil" or key in uefa_br or aid in MINE
             dob = person["dob"] or up0.get("dob")
             years = age_on(dob, day)
             if not is_br and (years is None or years > KID_AGE):
