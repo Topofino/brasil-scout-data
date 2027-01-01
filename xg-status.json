@@ -1,0 +1,17 @@
+{
+ "checked": "2027-01-01T04:58+00:00",
+ "players": {
+  "Premier League": 0,
+  "La Liga": 0,
+  "Bundesliga": 0,
+  "Serie A": 0,
+  "Ligue 1": 0
+ },
+ "failed": [
+  "Premier League: JSONDecodeError('Expecting value: line 1 column 1 (char 0)')",
+  "La Liga: JSONDecodeError('Expecting value: line 1 column 1 (char 0)')",
+  "Bundesliga: JSONDecodeError('Expecting value: line 1 column 1 (char 0)')",
+  "Serie A: JSONDecodeError('Expecting value: line 1 column 1 (char 0)')",
+  "Ligue 1: JSONDecodeError('Expecting value: line 1 column 1 (char 0)')"
+ ]
+}
