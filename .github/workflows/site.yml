@@ -1,0 +1,27 @@
+# Every hour: gets the newest games ready for the Scout page, in site/. It uses the four files in update/.
+name: Ready for the page
+on:
+  schedule:
+    - cron: "5 * * * *"
+  push:
+    paths: ["update/**"]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: save
+jobs:
+  ready:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the newest games ready
+        run: |
+          cd update && rm -rf new
+          SCOUT_FEED="file://$GITHUB_WORKSPACE/" python3 daily_update.py --ready ../site
+      - name: Save
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add site
+          git diff --cached --quiet || (git commit -m "Ready for the page" && git pull --rebase && git push)
