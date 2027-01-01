@@ -1,0 +1,81 @@
+# 1. Puts the files from the folders "1 main page" and "2 workflows page" where they belong, if somebody uploaded the folders whole.
+# 2. Reads the whole season for every country that doesn't have it yet (season.py), once.
+# 3. Looks for free photos of players without a picture (faces.py), once for each list and then monthly.
+name: Finish the setup
+on:
+  push:
+    paths: [".github/workflows/finish.yml", "1 main page/**", "countries.txt", "season.py", "faces.py", "faces/wanted.json", "update/players-all.json"]
+  schedule:
+    - cron: "15 6 3 * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: finish
+  cancel-in-progress: false
+env:
+  SAVE: |
+    git config user.name "github-actions[bot]"
+    git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+    git diff --cached --quiet && exit 0
+    git commit -qm "$WHAT"
+    for n in 1 2 3 4 5 6; do git pull -q --rebase && git push -q && exit 0; sleep 7; done
+    exit 1
+jobs:
+  move:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Put the files where they belong
+        env:
+          WHAT: Files in their place
+        run: |
+          if [ -d "1 main page" ]; then
+            cp -r "1 main page/." .
+            git rm -rq "1 main page"
+          fi
+          if [ -d "2 workflows page" ]; then git rm -rq "2 workflows page"; fi
+          git add -A .
+          bash -c "$SAVE"
+  season:
+    needs: move
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Read the season
+        run: python season.py
+      - name: Save
+        env:
+          WHAT: Whole season
+        run: |
+          [ ! -d season ] || git add season
+          bash -c "$SAVE"
+  faces:
+    needs: move
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Look for photos
+        run: |
+          pip install -q pillow
+          python faces.py
+      - name: Save
+        if: always()
+        env:
+          WHAT: Free photos
+        run: |
+          [ ! -d faces ] || git add faces
+          bash -c "$SAVE"
