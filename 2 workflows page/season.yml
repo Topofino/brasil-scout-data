@@ -1,0 +1,31 @@
+# Once for every new country: its whole season since July 1, in season/CODE.json. Starts when a country or this file is uploaded.
+name: Whole season
+on:
+  push:
+    paths: ["countries.txt", "season.py", "update/players-all.json", ".github/workflows/season.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: season
+  cancel-in-progress: false
+jobs:
+  season:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Read the season
+        run: |
+          if [ ! -f season.py ]; then echo "season.py isn't here yet. This starts again when it is."; exit 0; fi
+          python season.py
+      - name: Save
+        run: |
+          [ -d season ] || exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add season
+          git diff --cached --quiet || { git commit -qm "Whole season"; for n in 1 2 3 4 5; do git pull -q --rebase && git push -q && exit 0; sleep 7; done; exit 1; }
